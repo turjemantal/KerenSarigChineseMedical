@@ -40,12 +40,12 @@ export class AppointmentsService {
     return this.dao.cancelForArchive(appointment);
   }
 
-  findArchivedCalendarEvents(phone: string): Promise<AppointmentDocument[]> {
-    return this.dao.findArchivedCalendarEvents(phone);
+  findAppointmentsWithPendingCalendarRemoval(phone: string): Promise<AppointmentDocument[]> {
+    return this.dao.findAppointmentsWithPendingCalendarRemoval(phone);
   }
 
-  clearArchivedCalendarEvent(id: string, eventId: string): Promise<void> {
-    return this.dao.clearArchivedCalendarEvent(id, eventId);
+  clearPendingCalendarRemoval(id: string, eventId: string): Promise<void> {
+    return this.dao.clearPendingCalendarRemoval(id, eventId);
   }
 
   async findById(id: string): Promise<AppointmentDocument> {

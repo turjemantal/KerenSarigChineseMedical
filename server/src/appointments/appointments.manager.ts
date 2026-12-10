@@ -152,7 +152,7 @@ export class AppointmentsManager {
         const saved = await this.service.setCalendarEventId(apptId, eventId);
         if (saved?.cancelledByClientArchiveAt) {
           // The calendar insert may finish after the admin has cancelled the booking.
-          await this.removeArchivedCalendarEvent(saved);
+          await this.removeArchivedCalendarEvent(apptId, eventId);
           return;
         }
         this.logger.log(`[Calendar] event created appt=${apptId}`);
@@ -285,19 +285,29 @@ export class AppointmentsManager {
   }
 
   async retryArchivedCalendar(phone: string) {
-    const appointments = await this.service.findArchivedCalendarEvents(phone);
-    const removed = await Promise.all(appointments.map(appointment => this.removeArchivedCalendarEvent(appointment)));
-    return { calendarPending: removed.filter(success => !success).length };
+    const appointments = await this.service.findAppointmentsWithPendingCalendarRemoval(phone);
+    if (!appointments.length) return { calendarPending: 0 };
+
+    await this.removePendingCalendarEvents(appointments);
+    const remaining = await this.service.findAppointmentsWithPendingCalendarRemoval(phone);
+    return {
+      calendarPending: remaining.reduce((total, appt) => total + (appt.calendarEventIdsPendingRemoval?.length ?? 0), 0),
+    };
   }
 
-  private async removeArchivedCalendarEvent(appointment: AppointmentDocument): Promise<boolean> {
-    const { _id, googleCalendarEventId } = appointment;
-    if (!await this.calendar.deleteEventSilently(googleCalendarEventId)) return false;
+  private removePendingCalendarEvents(appointments: AppointmentDocument[]): Promise<boolean[]> {
+    return Promise.all(appointments.flatMap(({ _id, calendarEventIdsPendingRemoval = [] }) =>
+      calendarEventIdsPendingRemoval.map(eventId => this.removeArchivedCalendarEvent(String(_id), eventId)),
+    ));
+  }
+
+  private async removeArchivedCalendarEvent(id: string, eventId: string): Promise<boolean> {
+    if (!await this.calendar.deleteEventSilently(eventId)) return false;
     try {
-      await this.service.clearArchivedCalendarEvent(String(_id), googleCalendarEventId);
+      await this.service.clearPendingCalendarRemoval(id, eventId);
       return true;
     } catch {
-      this.logger.warn(`[Calendar] Could not record silent removal appt=${String(_id)}`);
+      this.logger.warn(`[Calendar] Could not record silent removal appt=${id}`);
       return false;
     }
   }
@@ -465,8 +475,11 @@ export class AppointmentsManager {
   async remove(id: string): Promise<void> {
     const appt = await this.service.findById(id);
     const archivedAt = appt.cancelledByClientArchiveAt;
-    if (archivedAt && appt.googleCalendarEventId && !await this.removeArchivedCalendarEvent(appt)) {
-      throw new ServiceUnavailableException(ERRORS.CLIENT_ARCHIVE_CALENDAR_RETRY);
+    if (archivedAt) {
+      const results = await this.removePendingCalendarEvents([appt]);
+      if (results.includes(false)) {
+        throw new ServiceUnavailableException(ERRORS.CLIENT_ARCHIVE_CALENDAR_RETRY);
+      }
     }
     await this.service.delete(id, archivedAt);
     this.logger.log(`[Appointment] deleted appt=${id}`);

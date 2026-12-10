@@ -32,7 +32,7 @@ A full-stack clinic management platform. Clients submit enquiries and book appoi
 - **Clinic settings** — admin-configurable booking horizon (days ahead) and daily-reminder hour, stored in the DB and editable from the dashboard (no redeploy needed); read DB-only (the app never seeds defaults — see `server/migrations/`)
 - **Approval flow** — bookings start as *pending*; the client gets a "request received" message, and the confirmation SMS is sent only when the admin approves (from the dashboard home, appointments list, or detail drawer). The admin can also **reject** a pending request (distinct `rejected` status) — the client is notified it couldn't be accommodated
 - **Cancellation notices** — cancelling a confirmed appointment (by the client from the portal, or by the admin from the dashboard) messages the client that it was cancelled and alerts the clinic owner (`ADMIN_PHONE`) that the slot has freed up, so a cancellation is never discovered only by opening the dashboard
-- **Silent client archive** — an admin can review a client’s upcoming pending and confirmed appointments, cancel the reviewed appointments without sending messages, and move the client out of the active list. Appointment history is available in the archive. If a clinic-calendar event needs another removal attempt, the client card shows the retry action. A new booking returns the client to the active list.
+- **Silent client archive** — an admin can review a client’s upcoming pending and confirmed appointments, cancel the reviewed appointments without sending messages, and move the client out of the active list. Appointment history is available in the archive. Each clinic-calendar event remains pending until removal succeeds. The client card shows how many events need another attempt. A new booking returns the client to the active list.
 - **Reschedule messaging** — moving a *confirmed* appointment sends two messages in a guaranteed order: the old slot is announced as cancelled, then the new slot as confirmed, so the client is never left thinking they hold two appointments. Moving a request that is still *pending* sends only the "request received" text for the new time — it is never described as approved
 - **Admin-created clients & appointments** — the admin can add a client directly (name required, unique phone) and book a confirmed appointment for an existing client, found via a name/phone search; the slot still passes the server's availability check and the client gets a confirmation SMS
 - **Schedule blocks** — admin can close hours, full days, or vacation ranges from the calendar; blocked slots are hidden in booking and rejected by the API. A timed block closes every slot whose **50-minute window overlaps it**, not just one whose start time falls inside it (a 09:00 slot runs to 09:50 and is therefore closed by a 09:30–11:00 block; a slot ending exactly when the block starts stays open). Extra slots (one-off opened times) are rejected if within 50 minutes of a base weekly time or another extra slot
@@ -66,7 +66,7 @@ A full-stack clinic management platform. Clients submit enquiries and book appoi
 | **Registry** | Amazon ECR |
 | **Hosting** | AWS EC2 |
 | **CI** | GitHub Actions |
-| **Testing** | Jest + ts-jest (345 tests) |
+| **Testing** | Jest + ts-jest (346 tests) |
 
 ---
 
@@ -253,7 +253,7 @@ cd server
 npm test
 ```
 
-345 server-side Jest tests covering auth, appointments (incl. admin-created, client + admin reschedule, reschedule-auto-approve, reject, cancellation notices + admin cancellation alerts, configurable reminders + manual resend, Google Calendar sync for pending/approved/rejected/cancelled/deleted appointments), weekly schedule (incl. the 50-minute spacing rule), extra slots, clinic settings, leads (incl. owner alerts), clients, SMS provider, WhatsApp provider, health, and validation.
+346 server-side Jest tests covering auth, appointments (incl. admin-created, client + admin reschedule, reschedule-auto-approve, reject, cancellation notices + admin cancellation alerts, configurable reminders + manual resend, Google Calendar sync for pending/approved/rejected/cancelled/deleted appointments), weekly schedule (incl. the 50-minute spacing rule), extra slots, clinic settings, leads (incl. owner alerts), clients, SMS provider, WhatsApp provider, health, and validation.
 
 ---
 

@@ -62,6 +62,7 @@ export const ERRORS = {
   SCHEDULE_TIMES_TOO_CLOSE: `שעות ביום חייבות להיות מרוחקות לפחות ${APPOINTMENT_DURATION_MINUTES} דקות זו מזו`,
   CLIENT_ALREADY_EXISTS: 'לקוח עם מספר טלפון זה כבר קיים',
   CLIENT_ARCHIVE_NOT_FOUND: 'המטופל לא נמצא ברשימה.',
+  CLIENT_ARCHIVE_INVALID_REVISION: 'אישור הביטול לא תקין. יש לפתוח מחדש את רשימת התורים.',
   CLIENT_ARCHIVE_PREVIEW_CHANGED: 'רשימת התורים השתנתה. יש לבדוק אותה ולאשר מחדש.',
   CLIENT_ARCHIVE_CALENDAR_RETRY: 'יש להשלים את הסרת התור מיומן הקליניקה.',
   CANNOT_RESCHEDULE_STATUS: 'לא ניתן לשנות מועד עבור תור במצב זה',

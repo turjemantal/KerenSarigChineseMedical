@@ -30,8 +30,8 @@ const mockService = {
   findByPhone: jest.fn(),
   findUpcomingActiveByPhone: jest.fn(),
   cancelForArchive: jest.fn(),
-  findArchivedCalendarEvents: jest.fn(),
-  clearArchivedCalendarEvent: jest.fn(),
+  findAppointmentsWithPendingCalendarRemoval: jest.fn(),
+  clearPendingCalendarRemoval: jest.fn(),
   findById: jest.fn(),
   findScheduledForDate: jest.fn(),
   markReminderSent: jest.fn(),
@@ -150,12 +150,12 @@ describe('AppointmentsManager', () => {
       mockService.create.mockResolvedValueOnce(appt1);
       mockService.setCalendarEventId.mockResolvedValueOnce({
         ...appt1, status: AppointmentStatus.CANCELLED,
-        cancelledByClientArchiveAt: new Date(), googleCalendarEventId: 'evt-123',
+        cancelledByClientArchiveAt: new Date(), calendarEventIdsPendingRemoval: ['evt-earlier', 'evt-123'],
       });
       await manager.book({ date: FUTURE_DATE, time: FUTURE_TIME }, { phone: appt1.phone });
       await flushVoidPromises();
       expect(mockCalendar.deleteEventSilently).toHaveBeenCalledWith('evt-123');
-      expect(mockService.clearArchivedCalendarEvent).toHaveBeenCalledWith('a1', 'evt-123');
+      expect(mockService.clearPendingCalendarRemoval).toHaveBeenCalledWith('a1', 'evt-123');
     });
 
     it('rejects a slot that is not offered (not in schedule, no extra)', async () => {
@@ -753,12 +753,17 @@ describe('AppointmentsManager', () => {
     const phone = appt1.phone;
     const pending = { ...appt1, googleCalendarEventId: 'calendar-pending' };
     const scheduled = { ...appt1, _id: 'a3', time: '11:00', status: AppointmentStatus.SCHEDULED };
-    const cancelled = { ...pending, status: AppointmentStatus.CANCELLED, cancelledByClientArchiveAt: new Date() };
+    const cancelled = {
+      ...appt1,
+      status: AppointmentStatus.CANCELLED,
+      cancelledByClientArchiveAt: new Date(),
+      calendarEventIdsPendingRemoval: ['calendar-pending'],
+    };
 
     beforeEach(() => {
       mockClients.findByPhone.mockResolvedValue({ _id: 'c1', phone, name: 'Alice' });
       mockService.findUpcomingActiveByPhone.mockResolvedValue([]);
-      mockService.findArchivedCalendarEvents.mockResolvedValue([]);
+      mockService.findAppointmentsWithPendingCalendarRemoval.mockResolvedValue([]);
     });
 
     it('previews appointments and masks the phone without changing data', async () => {
@@ -780,7 +785,7 @@ describe('AppointmentsManager', () => {
       mockService.findUpcomingActiveByPhone.mockResolvedValueOnce([pending, scheduled])
         .mockResolvedValueOnce([pending, scheduled]);
       mockService.cancelForArchive.mockResolvedValueOnce(cancelled).mockResolvedValueOnce(scheduled);
-      mockService.findArchivedCalendarEvents.mockResolvedValueOnce([cancelled]);
+      mockService.findAppointmentsWithPendingCalendarRemoval.mockResolvedValueOnce([cancelled]);
       const preview = await manager.previewClientArchive(phone);
 
       await expect(manager.archiveClient({ phone, revision: preview.revision })).resolves.toEqual({
@@ -790,7 +795,7 @@ describe('AppointmentsManager', () => {
       expect(mockService.cancelForArchive).toHaveBeenNthCalledWith(2, scheduled);
       expect(mockClients.archive).toHaveBeenCalledWith(phone, 'Alice', expect.any(Date));
       expect(mockCalendar.deleteEventSilently).toHaveBeenCalledWith('calendar-pending');
-      expect(mockService.clearArchivedCalendarEvent).toHaveBeenCalledWith('a1', 'calendar-pending');
+      expect(mockService.clearPendingCalendarRemoval).toHaveBeenCalledWith('a1', 'calendar-pending');
       expect(mockCalendar.deleteEvent).not.toHaveBeenCalled();
       for (const providerCall of Object.values(mockMessaging)) expect(providerCall).not.toHaveBeenCalled();
 
@@ -847,13 +852,17 @@ describe('AppointmentsManager', () => {
       expect(mockClients.archive).not.toHaveBeenCalled();
     });
 
-    it('retries calendar work independently and keeps the event reference on failure', async () => {
-      mockService.findArchivedCalendarEvents.mockResolvedValueOnce([cancelled]).mockResolvedValueOnce([cancelled]);
-      mockCalendar.deleteEventSilently.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    it('retries each calendar event independently and retains failed removals', async () => {
+      const withTwoEvents = { ...cancelled, calendarEventIdsPendingRemoval: ['calendar-pending', 'calendar-late'] };
+      mockService.findAppointmentsWithPendingCalendarRemoval.mockResolvedValueOnce([withTwoEvents])
+        .mockResolvedValueOnce([cancelled]).mockResolvedValueOnce([cancelled]);
+      mockCalendar.deleteEventSilently.mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+
       await expect(manager.retryArchivedCalendar(phone)).resolves.toEqual({ calendarPending: 1 });
-      expect(mockService.clearArchivedCalendarEvent).not.toHaveBeenCalled();
+      expect(mockService.clearPendingCalendarRemoval).toHaveBeenCalledTimes(1);
+      expect(mockService.clearPendingCalendarRemoval).toHaveBeenCalledWith('a1', 'calendar-late');
       await expect(manager.retryArchivedCalendar(phone)).resolves.toEqual({ calendarPending: 0 });
-      expect(mockService.clearArchivedCalendarEvent).toHaveBeenCalledWith('a1', 'calendar-pending');
+      expect(mockService.clearPendingCalendarRemoval).toHaveBeenCalledWith('a1', 'calendar-pending');
       expect(mockService.cancelForArchive).not.toHaveBeenCalled();
       expect(mockClients.archive).not.toHaveBeenCalled();
     });

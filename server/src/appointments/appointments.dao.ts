@@ -32,7 +32,9 @@ export class AppointmentsDao {
   }
 
   findByPhone(phone: string): Promise<AppointmentDocument[]> {
-    return this.model.find({ phone }).select('-cancelledByClientArchiveAt').sort({ date: 1, time: 1 }).exec();
+    return this.model.find({ phone })
+      .select('-cancelledByClientArchiveAt -calendarEventIdsPendingRemoval')
+      .sort({ date: 1, time: 1 }).exec();
   }
 
   findUpcomingActiveByPhone(phone: string, date: string, time: string): Promise<AppointmentDocument[]> {
@@ -45,25 +47,46 @@ export class AppointmentsDao {
 
   cancelForArchive(appointment: AppointmentDocument): Promise<AppointmentDocument | null> {
     const { _id, phone, date, time, status } = appointment;
+    // Move the current event into the removal list in the same write that cancels the appointment.
     return this.model.findOneAndUpdate(
       { _id, phone, date, time, status },
-      { $set: { status: AppointmentStatus.CANCELLED, cancelledByClientArchiveAt: new Date() } },
+      [
+        {
+          $set: {
+            status: AppointmentStatus.CANCELLED,
+            cancelledByClientArchiveAt: new Date(),
+            calendarEventIdsPendingRemoval: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: [{ $type: '$googleCalendarEventId' }, 'string'] },
+                    { $ne: ['$googleCalendarEventId', ''] },
+                  ],
+                },
+                ['$googleCalendarEventId'],
+                [],
+              ],
+            },
+          },
+        },
+        { $unset: 'googleCalendarEventId' },
+      ],
       { new: true },
     ).exec();
   }
 
-  findArchivedCalendarEvents(phone: string): Promise<AppointmentDocument[]> {
+  findAppointmentsWithPendingCalendarRemoval(phone: string): Promise<AppointmentDocument[]> {
     return this.model.find({
       phone,
       cancelledByClientArchiveAt: { $ne: null },
-      googleCalendarEventId: { $type: 'string', $ne: '' },
+      'calendarEventIdsPendingRemoval.0': { $exists: true },
     }).exec();
   }
 
-  async clearArchivedCalendarEvent(id: string, eventId: string): Promise<void> {
+  async clearPendingCalendarRemoval(id: string, eventId: string): Promise<void> {
     await this.model.updateOne(
-      { _id: id, cancelledByClientArchiveAt: { $ne: null }, googleCalendarEventId: eventId },
-      { $unset: { googleCalendarEventId: 1 } },
+      { _id: id, cancelledByClientArchiveAt: { $ne: null }, calendarEventIdsPendingRemoval: eventId },
+      { $pull: { calendarEventIdsPendingRemoval: eventId } },
     ).exec();
   }
 
@@ -99,11 +122,26 @@ export class AppointmentsDao {
     return result.modifiedCount;
   }
 
-  setCalendarEventId(id: string, eventId: string): Promise<AppointmentDocument | null> {
-    return this.model.findByIdAndUpdate(id, { googleCalendarEventId: eventId }, { new: true }).exec();
+  async setCalendarEventId(id: string, eventId: string): Promise<AppointmentDocument | null> {
+    const saved = await this.model.findOneAndUpdate(
+      { _id: id, cancelledByClientArchiveAt: null },
+      { $set: { googleCalendarEventId: eventId } },
+      { new: true },
+    ).exec();
+    if (saved) return saved;
+
+    return this.model.findOneAndUpdate(
+      { _id: id, cancelledByClientArchiveAt: { $ne: null } },
+      { $addToSet: { calendarEventIdsPendingRemoval: eventId } },
+      { new: true },
+    ).exec();
   }
 
   delete(id: string, archivedAt?: Date): Promise<AppointmentDocument | null> {
-    return this.model.findOneAndDelete({ _id: id, cancelledByClientArchiveAt: archivedAt ?? null }).exec();
+    return this.model.findOneAndDelete({
+      _id: id,
+      cancelledByClientArchiveAt: archivedAt ?? null,
+      'calendarEventIdsPendingRemoval.0': { $exists: false },
+    }).exec();
   }
 }

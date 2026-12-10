@@ -10,5 +10,7 @@ export const clientArchivePreviewSchema = Joi.object({
 });
 
 export const clientArchiveSchema = clientArchivePreviewSchema.keys({
-  revision: Joi.string().pattern(SHA256_HEX_REGEX).required(),
+  revision: Joi.string().pattern(SHA256_HEX_REGEX).required().messages({
+    '*': ERRORS.CLIENT_ARCHIVE_INVALID_REVISION,
+  }),
 });

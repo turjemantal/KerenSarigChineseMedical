@@ -40,8 +40,7 @@ interface Appointment {
   time: string
   status: AppointmentStatus
   createdAt?: string
-  cancelledByClientArchiveAt?: string
-  googleCalendarEventId?: string
+  calendarEventIdsPendingRemoval?: string[]
   concern?: string
   notes?: string
 }
@@ -1598,6 +1597,10 @@ function buildPatients(appointments: Appointment[], clients: RegisteredClient[])
 
 function PatientDrawer({ patient, onClose, onChange }: { patient: Patient; onClose: () => void; onChange: () => void }) {
   const sorted = [...patient.appointments].sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time))
+  const pendingCalendarEvents = patient.appointments.reduce(
+    (total, appointment) => total + (appointment.calendarEventIdsPendingRemoval?.length ?? 0),
+    0,
+  )
   return (
     <Drawer onClose={onClose} title="פרטי מטופל" wide>
       <div className="flex items-center gap-4 mb-6">
@@ -1622,7 +1625,7 @@ function PatientDrawer({ patient, onClose, onChange }: { patient: Patient; onClo
         </div>
       </div>
       <ClientArchiveAction phone={patient.phone} archived={Boolean(patient.archivedAt)} onChange={onChange}
-        pendingCalendarEvents={patient.appointments.filter(a => a.cancelledByClientArchiveAt && a.googleCalendarEventId).length} />
+        pendingCalendarEvents={pendingCalendarEvents} />
       <div style={{ fontFamily: "'Frank Ruhl Libre', serif", fontSize: 17, marginBottom: 12 }}>היסטוריית טיפולים</div>
       <div className="space-y-2">
         {sorted.map(a => (

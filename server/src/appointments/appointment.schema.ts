@@ -45,6 +45,9 @@ export class Appointment {
 
   @Prop()
   cancelledByClientArchiveAt?: Date;
+
+  @Prop({ type: [String], default: undefined })
+  calendarEventIdsPendingRemoval?: string[];
 }
 
 export const AppointmentSchema = SchemaFactory.createForClass(Appointment);
