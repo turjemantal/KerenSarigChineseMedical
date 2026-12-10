@@ -3,6 +3,7 @@ import { Enso, Button, Avatar, Label } from './shared'
 import { Icon } from './icons'
 import { clearAdminToken, adminFetch } from '../auth'
 import ReschedulePicker from './ReschedulePicker'
+import ClientArchiveAction from './ClientArchiveAction'
 import {
   AppointmentStatus,
   APPOINTMENT_STATUS_LABELS,
@@ -38,6 +39,9 @@ interface Appointment {
   date: string
   time: string
   status: AppointmentStatus
+  createdAt?: string
+  cancelledByClientArchiveAt?: string
+  googleCalendarEventId?: string
   concern?: string
   notes?: string
 }
@@ -82,18 +86,26 @@ interface RegisteredClient {
   phone: string
   name?: string
   createdAt?: string
+  archivedAt?: string
 }
 
 function useClients() {
-  const [clients, setClients] = useState<RegisteredClient[]>([])
+  const [clients, setClients] = useState<RegisteredClient[] | null>(null)
+  const [error, setError] = useState(false)
+  const requestId = useRef(0)
   const refresh = () => {
+    const id = ++requestId.current
+    setError(false)
     adminFetch('/api/clients')
       .then(r => { if (!r.ok) throw new Error(); return r.json() })
-      .then(data => setClients(Array.isArray(data) ? data : []))
-      .catch(() => {})
+      .then(data => {
+        if (!Array.isArray(data)) throw new Error()
+        if (id === requestId.current) setClients(data)
+      })
+      .catch(() => { if (id === requestId.current) setError(true) })
   }
   useEffect(refresh, [])
-  return { clients, refresh }
+  return { clients: clients ?? [], loaded: clients !== null, error, refresh }
 }
 
 function useScheduleBlocks() {
@@ -252,7 +264,7 @@ function Drawer({ children, onClose, title, wide }: { children: React.ReactNode;
       <div className="h-full overflow-y-auto" style={{ width: wide ? 'min(640px, 100%)' : 'min(460px, 100%)', background: '#F5F1EA' }} onClick={e => e.stopPropagation()}>
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4" style={{ background: '#F5F1EA', borderBottom: '1px solid rgba(28,42,36,0.1)' }}>
           <div style={{ fontSize: 11.5, letterSpacing: '0.18em', color: '#4A6B5C' }}>{title}</div>
-          <button onClick={onClose} className="p-1"><Icon.Close /></button>
+          <button onClick={onClose} className="p-1" aria-label="סגירה"><Icon.Close /></button>
         </div>
         <div className="p-6">{children}</div>
       </div>
@@ -1546,13 +1558,17 @@ interface Patient {
   lastVisit: string | null
   nextVisit: string | null
   appointments: Appointment[]
+  archivedAt?: string
 }
 
 function buildPatients(appointments: Appointment[], clients: RegisteredClient[]): Patient[] {
   const map = new Map<string, Patient>()
   // registered clients first — so someone who signed up but hasn't booked yet still appears
   for (const c of clients) {
-    map.set(c.phone, { phone: c.phone, name: c.name || c.phone, visitCount: 0, lastVisit: null, nextVisit: null, appointments: [] })
+    map.set(c.phone, {
+      phone: c.phone, name: c.name || c.phone, visitCount: 0, lastVisit: null, nextVisit: null,
+      appointments: [], archivedAt: c.archivedAt,
+    })
   }
   for (const a of appointments) {
     if (!map.has(a.phone)) {
@@ -1560,6 +1576,10 @@ function buildPatients(appointments: Appointment[], clients: RegisteredClient[])
     }
     const p = map.get(a.phone)!
     p.appointments.push(a)
+    // A fresh booking returns the patient to the active list, even after the visit ends.
+    if (p.archivedAt && a.createdAt && Date.parse(a.createdAt) > Date.parse(p.archivedAt)) {
+      p.archivedAt = undefined
+    }
     if (a.name && a.name.length > p.name.length) p.name = a.name
   }
   const today = todayStr()
@@ -1568,7 +1588,7 @@ function buildPatients(appointments: Appointment[], clients: RegisteredClient[])
     const settledStatuses: AppointmentStatus[] = [AppointmentStatus.Completed, AppointmentStatus.Cancelled, AppointmentStatus.NoShow]
     const activeStatuses: AppointmentStatus[] = [AppointmentStatus.Pending, AppointmentStatus.Scheduled]
     const past = sorted.filter(a => a.date < today || (a.date === today) && settledStatuses.includes(a.status))
-    const future = sorted.filter(a => a.date > today || (a.date >= today && activeStatuses.includes(a.status)))
+    const future = sorted.filter(a => a.date >= today && activeStatuses.includes(a.status))
     p.visitCount = past.length
     p.lastVisit = past.length > 0 ? past[past.length - 1].date : null
     p.nextVisit = future.length > 0 ? future[0].date : null
@@ -1576,7 +1596,7 @@ function buildPatients(appointments: Appointment[], clients: RegisteredClient[])
   return Array.from(map.values()).sort((a, b) => (b.lastVisit ?? '').localeCompare(a.lastVisit ?? ''))
 }
 
-function PatientDrawer({ patient, onClose }: { patient: Patient; onClose: () => void }) {
+function PatientDrawer({ patient, onClose, onChange }: { patient: Patient; onClose: () => void; onChange: () => void }) {
   const sorted = [...patient.appointments].sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time))
   return (
     <Drawer onClose={onClose} title="פרטי מטופל" wide>
@@ -1601,6 +1621,8 @@ function PatientDrawer({ patient, onClose }: { patient: Patient; onClose: () => 
           <div style={{ fontSize: 11, color: '#4A6B5C', marginTop: 2 }}>תור הבא</div>
         </div>
       </div>
+      <ClientArchiveAction phone={patient.phone} archived={Boolean(patient.archivedAt)} onChange={onChange}
+        pendingCalendarEvents={patient.appointments.filter(a => a.cancelledByClientArchiveAt && a.googleCalendarEventId).length} />
       <div style={{ fontFamily: "'Frank Ruhl Libre', serif", fontSize: 17, marginBottom: 12 }}>היסטוריית טיפולים</div>
       <div className="space-y-2">
         {sorted.map(a => (
@@ -1619,14 +1641,17 @@ function PatientDrawer({ patient, onClose }: { patient: Patient; onClose: () => 
   )
 }
 
-function PatientsView({ appointments, clients, onClientAdded }: { appointments: Appointment[]; clients: RegisteredClient[]; onClientAdded: () => void }) {
-  const [selected, setSelected] = useState<Patient | null>(null)
+function PatientsView({ appointments, clients, onChange }: { appointments: Appointment[]; clients: RegisteredClient[]; onChange: () => void }) {
+  const [selectedPhone, setSelectedPhone] = useState<string | null>(null)
+  const [showArchived, setShowArchived] = useState(false)
   const [adding, setAdding] = useState(false)
   const [search, setSearch] = useState('')
   const patients = buildPatients(appointments, clients)
-  const filtered = search
-    ? patients.filter(p => p.name.includes(search) || p.phone.includes(search))
-    : patients
+  const selected = patients.find(patient => patient.phone === selectedPhone)
+  const filtered = patients.filter(patient =>
+    Boolean(patient.archivedAt) === showArchived &&
+    (patient.name.includes(search) || patient.phone.includes(search)),
+  )
 
   return (
     <div className="p-6 md:p-10">
@@ -1635,12 +1660,16 @@ function PatientsView({ appointments, clients, onClientAdded }: { appointments: 
           <Icon.Search s={16} />
           <input value={search} onChange={e => setSearch(e.target.value)} placeholder="חיפוש לפי שם או טלפון…" className="flex-1 bg-transparent outline-none text-[13px]" />
         </div>
-        <Button variant="primary" size="sm" onClick={() => setAdding(true)}>+ הוסף לקוח</Button>
+        <button type="button" className="text-sm px-2 py-1 whitespace-nowrap" aria-pressed={showArchived}
+          onClick={() => setShowArchived(value => !value)}>
+          {showArchived ? 'מטופלים פעילים' : 'ארכיון'}
+        </button>
+        {!showArchived && <Button variant="primary" size="sm" onClick={() => setAdding(true)}>+ הוסף לקוח</Button>}
       </div>
       {/* mobile cards */}
       <div className="md:hidden space-y-3">
         {filtered.map(p => (
-          <button key={p.phone} onClick={() => setSelected(p)} className="w-full text-right p-4" style={{ background: '#FFFFFF', border: '1px solid rgba(28,42,36,0.1)', borderRadius: 2 }}>
+          <button key={p.phone} onClick={() => setSelectedPhone(p.phone)} className="w-full text-right p-4" style={{ background: '#FFFFFF', border: '1px solid rgba(28,42,36,0.1)', borderRadius: 2 }}>
             <div className="flex items-center gap-3">
               <Avatar name={p.name} size={32} />
               <div className="min-w-0 flex-1">
@@ -1673,7 +1702,7 @@ function PatientsView({ appointments, clients, onClientAdded }: { appointments: 
           </thead>
           <tbody>
             {filtered.map((p, i) => (
-              <tr key={p.phone} onClick={() => setSelected(p)} className="cursor-pointer hover:bg-[#F5F1EA] transition-colors"
+              <tr key={p.phone} onClick={() => setSelectedPhone(p.phone)} className="cursor-pointer hover:bg-[#F5F1EA] transition-colors"
                 style={{ borderBottom: i < filtered.length - 1 ? '1px solid rgba(28,42,36,0.06)' : 'none' }}>
                 <td className="px-5 py-4">
                   <div className="flex items-center gap-3">
@@ -1694,8 +1723,8 @@ function PatientsView({ appointments, clients, onClientAdded }: { appointments: 
           </tbody>
         </table>
       </div>
-      {selected && <PatientDrawer patient={selected} onClose={() => setSelected(null)} />}
-      {adding && <AddClientDrawer onClose={() => setAdding(false)} onCreated={() => { onClientAdded(); setAdding(false) }} />}
+      {selected && <PatientDrawer key={selected.phone} patient={selected} onClose={() => setSelectedPhone(null)} onChange={onChange} />}
+      {adding && <AddClientDrawer onClose={() => setAdding(false)} onCreated={() => { onChange(); setAdding(false) }} />}
     </div>
   )
 }
@@ -1910,7 +1939,7 @@ export default function Dashboard({ onExit }: { onExit: () => void }) {
   const { blocks, refresh: refreshBlocks } = useScheduleBlocks()
   const { extraSlots, refresh: refreshExtraSlots } = useExtraSlots()
   const { schedule, refresh: refreshSchedule } = useWeeklySchedule()
-  const { clients, refresh: refreshClients } = useClients()
+  const { clients, loaded: clientsLoaded, error: clientsError, refresh: refreshClients } = useClients()
 
   // Keep the dashboard current without a manual page refresh. The hooks fetch once on
   // mount; on top of that we re-sync all data (a) when the admin switches menu section and
@@ -1940,10 +1969,10 @@ export default function Dashboard({ onExit }: { onExit: () => void }) {
       <Sidebar view={view} setView={v => { setView(v); setNavOpen(false) }} onExit={onExit} open={navOpen} onClose={() => setNavOpen(false)} />
       <main className="flex-1 min-w-0 flex flex-col">
         <TopBar view={view} onOpenNav={() => setNavOpen(true)} />
-        {(leadsError || apptError) && (
+        {(leadsError || apptError || clientsError) && (
           <div className="px-6 md:px-10 py-3 flex items-center gap-3" style={{ background: '#FAE8E4', color: '#8B2A15', fontSize: 13 }}>
             שגיאה בטעינת הנתונים —
-            <button className="underline" onClick={() => { refreshLeads(); refreshAppts() }}>נסו שוב</button>
+            <button className="underline" onClick={() => { refreshLeads(); refreshAppts(); refreshClients() }}>נסו שוב</button>
           </div>
         )}
         <div className="flex-1 overflow-auto">
@@ -1951,7 +1980,8 @@ export default function Dashboard({ onExit }: { onExit: () => void }) {
           {view === 'leads'        && <LeadsView leads={leads} onSelect={setSelectedLead} />}
           {view === 'calendar'     && <CalendarView appointments={appointments} blocks={blocks} extraSlots={extraSlots} schedule={schedule} onBlocksChange={refreshBlocks} onExtraChange={refreshExtraSlots} />}
           {view === 'appointments' && <AppointmentsView appointments={appointments} clients={clients} onStatusChange={() => { refreshAppts(); refreshClients() }} />}
-          {view === 'patients'     && <PatientsView appointments={appointments} clients={clients} onClientAdded={refreshClients} />}
+          {view === 'patients' && clientsLoaded && <PatientsView appointments={appointments} clients={clients} onChange={() => { refreshAppts(); refreshClients() }} />}
+          {view === 'patients' && !clientsLoaded && !clientsError && <p role="status" className="p-6 text-sm">טוענת את רשימת המטופלים…</p>}
           {view === 'schedule'     && <WeeklyScheduleView schedule={schedule} onChange={refreshSchedule} />}
         </div>
       </main>

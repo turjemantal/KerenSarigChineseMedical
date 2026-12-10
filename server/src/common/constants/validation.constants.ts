@@ -14,3 +14,4 @@ export const TREATMENT_MAX_LENGTH = 100;
 export const REASON_MAX_LENGTH = 200;
 export const MAX_PUBLIC_RANGE_DAYS = 366;
 export const OTP_CODE_LENGTH = 6;
+export const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;

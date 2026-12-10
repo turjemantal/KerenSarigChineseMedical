@@ -3,6 +3,8 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Patch,
   Post,
@@ -19,10 +21,33 @@ import { JoiValidationPipe } from '../common/pipes/joi-validation.pipe';
 import { createAppointmentSchema, createAdminAppointmentSchema, updateAppointmentSchema, rescheduleAppointmentSchema } from './dto/validations/appointment.schemas';
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto';
 import { AuthUser } from '../auth/jwt.strategy';
+import { ClientArchiveDto, ClientArchivePreviewDto } from './dto/client-archive.dto';
+import { clientArchivePreviewSchema, clientArchiveSchema } from './dto/validations/client-archive.schemas';
 
 @Controller('appointments')
 export class AppointmentsController {
   constructor(private readonly manager: AppointmentsManager) {}
+
+  @UseGuards(AdminAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('client-archive/preview')
+  previewClientArchive(@Body(new JoiValidationPipe(clientArchivePreviewSchema)) dto: ClientArchivePreviewDto) {
+    return this.manager.previewClientArchive(dto.phone);
+  }
+
+  @UseGuards(AdminAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('client-archive')
+  archiveClient(@Body(new JoiValidationPipe(clientArchiveSchema)) dto: ClientArchiveDto) {
+    return this.manager.archiveClient(dto);
+  }
+
+  @UseGuards(AdminAuthGuard)
+  @HttpCode(HttpStatus.OK)
+  @Post('client-archive/retry-calendar')
+  retryArchivedCalendar(@Body(new JoiValidationPipe(clientArchivePreviewSchema)) dto: ClientArchivePreviewDto) {
+    return this.manager.retryArchivedCalendar(dto.phone);
+  }
 
   @UseGuards(JwtAuthGuard)
   @Post()

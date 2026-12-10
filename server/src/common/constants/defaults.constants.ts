@@ -6,6 +6,7 @@ export const CLINIC_TIMEZONE = 'Asia/Jerusalem';
 
 export const DEFAULT_SOURCE = 'אתר';
 export const ADMIN_SOURCE = 'ניהול';
+export const DEFAULT_ARCHIVE_CLIENT_NAME = 'מטופל ללא שם';
 export const DEFAULT_APPOINTMENT_TREATMENT = 'טיפול משולב של דיקור ומגע וטכניקות נוספות כמו כוסות רוח והקזות';
 export const DEFAULT_LEAD_TREATMENT = 'ייעוץ ראשוני';
 

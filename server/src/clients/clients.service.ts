@@ -38,4 +38,12 @@ export class ClientsService {
   updateName(phone: string, name: string): Promise<ClientDocument | null> {
     return this.dao.update(phone, name);
   }
+
+  archive(phone: string, name: string, archivedAt: Date): Promise<void> {
+    return this.dao.archive(phone, name, archivedAt);
+  }
+
+  reactivate(phone: string, archivedAt: Date): Promise<void> {
+    return this.dao.reactivate(phone, archivedAt);
+  }
 }

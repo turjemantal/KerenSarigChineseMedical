@@ -1,4 +1,5 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { Cron } from '@nestjs/schedule';
 import { AppointmentsService } from './appointments.service';
 import { ScheduleBlocksManager } from '../schedule-blocks/schedule-blocks.manager';
@@ -8,6 +9,7 @@ import { ClientsManager } from '../clients/clients.manager';
 import { AppointmentDocument } from './appointment.schema';
 import { CreateAppointmentDto } from './dto/create-appointment.dto';
 import { UpdateAppointmentDto } from './dto/update-appointment.dto';
+import { ClientArchiveDto } from './dto/client-archive.dto';
 import { MESSAGING_PROVIDER } from '../integrations/messaging/messaging.token';
 import { IMessagingProvider } from '../integrations/messaging/messaging-provider.interface';
 import { GoogleCalendarService } from '../integrations/google-calendar/google-calendar.service';
@@ -15,7 +17,7 @@ import { AppointmentStatus, isTerminalAppointmentStatus, canTransitionStatus } f
 import { ERRORS } from '../common/constants/errors.constants';
 import { MAX_PUBLIC_RANGE_DAYS, DATE_REGEX } from '../common/constants/validation.constants';
 import { config } from '../config';
-import { ADMIN_SOURCE, CLINIC_TIMEZONE } from '../common/constants/defaults.constants';
+import { ADMIN_SOURCE, CLINIC_TIMEZONE, DEFAULT_ARCHIVE_CLIENT_NAME } from '../common/constants/defaults.constants';
 import { AUTO_COMPLETE_HOUR, FREE_CANCELLATION_HOURS } from '../common/constants/schedule.constants';
 import { MS_PER_HOUR, MS_PER_DAY } from '../common/constants/time.constants';
 import { clinicToday, clinicTimeNow, clinicHourNow, eachDateInRange, addDays, weekdayOf } from '../common/utils/date.utils';
@@ -147,7 +149,12 @@ export class AppointmentsManager {
   private syncCalendarCreate(apptId: string, appt: AppointmentDocument): void {
     this.calendar.createEvent(appt).then(async (eventId) => {
       if (eventId) {
-        await this.service.setCalendarEventId(apptId, eventId);
+        const saved = await this.service.setCalendarEventId(apptId, eventId);
+        if (saved?.cancelledByClientArchiveAt) {
+          // The calendar insert may finish after the admin has cancelled the booking.
+          await this.removeArchivedCalendarEvent(saved);
+          return;
+        }
         this.logger.log(`[Calendar] event created appt=${apptId}`);
       }
     }).catch((e) => this.logger.error(`[Calendar] create failed appt=${apptId}: ${e}`));
@@ -230,6 +237,71 @@ export class AppointmentsManager {
     return this.service.findById(id);
   }
 
+  private getUpcomingActiveForClient(phone: string): Promise<AppointmentDocument[]> {
+    return this.service.findUpcomingActiveByPhone(phone, clinicToday(), clinicTimeNow());
+  }
+
+  private async buildClientArchivePreview(phone: string) {
+    const [client, appointments] = await Promise.all([
+      this.clients.findByPhone(phone),
+      this.getUpcomingActiveForClient(phone),
+    ]);
+    // Older appointments may exist for a phone with no registered client record.
+    let sampleAppointment: AppointmentDocument | undefined = appointments[0];
+    if (!client?.name && !sampleAppointment) {
+      [sampleAppointment] = await this.service.findByPhone(phone);
+    }
+    if (!client && !sampleAppointment) throw new NotFoundException(ERRORS.CLIENT_ARCHIVE_NOT_FOUND);
+    const name = client?.name || sampleAppointment?.name || DEFAULT_ARCHIVE_CLIENT_NAME;
+    const schedule = appointments.map(({ _id, date, time, status }) => ({ id: String(_id), date, time, status }));
+    const revision = createHash('sha256').update(JSON.stringify([
+      phone, client?._id, name, client?.archivedAt, schedule,
+    ])).digest('hex');
+    return { appointments, summary: { name, maskedPhone: maskPhone(phone), schedule, revision } };
+  }
+
+  async previewClientArchive(phone: string) {
+    return (await this.buildClientArchivePreview(phone)).summary;
+  }
+
+  async archiveClient({ phone, revision }: ClientArchiveDto) {
+    const { appointments, summary } = await this.buildClientArchivePreview(phone);
+    if (summary.revision !== revision) throw new ConflictException(ERRORS.CLIENT_ARCHIVE_PREVIEW_CHANGED);
+
+    let cancelledCount = 0;
+    for (const appointment of appointments) {
+      if (await this.service.cancelForArchive(appointment)) cancelledCount += 1;
+    }
+
+    let archived = false;
+    if (cancelledCount === appointments.length && !(await this.getUpcomingActiveForClient(phone)).length) {
+      const archivedAt = new Date();
+      await this.clients.archive(phone, summary.name, archivedAt);
+      archived = !(await this.getUpcomingActiveForClient(phone)).length;
+      if (!archived) await this.clients.reactivate(phone, archivedAt);
+    }
+    this.logger.log(`[Client] archive phone=${maskPhone(phone)} cancelled=${cancelledCount} archived=${archived}`);
+    return { cancelledCount, archived, ...await this.retryArchivedCalendar(phone) };
+  }
+
+  async retryArchivedCalendar(phone: string) {
+    const appointments = await this.service.findArchivedCalendarEvents(phone);
+    const removed = await Promise.all(appointments.map(appointment => this.removeArchivedCalendarEvent(appointment)));
+    return { calendarPending: removed.filter(success => !success).length };
+  }
+
+  private async removeArchivedCalendarEvent(appointment: AppointmentDocument): Promise<boolean> {
+    const { _id, googleCalendarEventId } = appointment;
+    if (!await this.calendar.deleteEventSilently(googleCalendarEventId)) return false;
+    try {
+      await this.service.clearArchivedCalendarEvent(String(_id), googleCalendarEventId);
+      return true;
+    } catch {
+      this.logger.warn(`[Calendar] Could not record silent removal appt=${String(_id)}`);
+      return false;
+    }
+  }
+
   async update(id: string, dto: UpdateAppointmentDto): Promise<AppointmentDocument> {
     const existing = await this.service.findById(id);
     // server-authoritative state machine: only legal status transitions are allowed
@@ -248,6 +320,7 @@ export class AppointmentsManager {
       this.logger.log(`[Appointment] status appt=${id} ${existing.status} → ${updated.status}`);
     }
     const approved =
+      dto.status === AppointmentStatus.SCHEDULED &&
       existing.status === AppointmentStatus.PENDING && updated.status === AppointmentStatus.SCHEDULED;
     if (approved) {
       this.logger.log(`[Appointment] approved appt=${id} phone=${maskPhone(updated.phone)}`);
@@ -255,6 +328,7 @@ export class AppointmentsManager {
       this.syncCalendarUpdate(id, existing.googleCalendarEventId, updated);
     }
     const cancelled =
+      dto.status === AppointmentStatus.CANCELLED &&
       (existing.status === AppointmentStatus.PENDING || existing.status === AppointmentStatus.SCHEDULED) &&
       updated.status === AppointmentStatus.CANCELLED;
     if (cancelled) {
@@ -390,9 +464,13 @@ export class AppointmentsManager {
 
   async remove(id: string): Promise<void> {
     const appt = await this.service.findById(id);
-    await this.service.delete(id);
+    const archivedAt = appt.cancelledByClientArchiveAt;
+    if (archivedAt && appt.googleCalendarEventId && !await this.removeArchivedCalendarEvent(appt)) {
+      throw new ServiceUnavailableException(ERRORS.CLIENT_ARCHIVE_CALENDAR_RETRY);
+    }
+    await this.service.delete(id, archivedAt);
     this.logger.log(`[Appointment] deleted appt=${id}`);
-    this.syncCalendarDelete(id, appt.googleCalendarEventId);
+    if (!archivedAt) this.syncCalendarDelete(id, appt.googleCalendarEventId);
   }
 
   // Runs hourly (pinned to clinic time) and only acts at the admin-configured
@@ -413,12 +491,18 @@ export class AppointmentsManager {
 
     for (const appt of appointments) {
       const id = String(appt._id);
-      const sent = await this.messaging.sendAppointmentReminder(appt.phone, appt.time);
+      const current = await this.service.findById(id).catch(error => {
+        if (error instanceof NotFoundException) return null;
+        throw error;
+      });
+      if (!current || current.status !== AppointmentStatus.SCHEDULED ||
+          current.date !== tomorrow || current.reminderSent) continue;
+      const sent = await this.messaging.sendAppointmentReminder(current.phone, current.time);
       // only mark as reminded when the send actually succeeded — a failed one stays
       // unmarked so it shows as "not sent" and can be re-sent manually (sendReminder).
       if (sent) {
         await this.service.markReminderSent(id);
-        this.logger.log(`[Appointment] reminder sent appt=${id} phone=${maskPhone(appt.phone)} ${appt.time}`);
+        this.logger.log(`[Appointment] reminder sent appt=${id} phone=${maskPhone(current.phone)} ${current.time}`);
       } else {
         this.logger.warn(`[Appointment] reminder NOT sent (left unmarked) appt=${id} phone=${maskPhone(appt.phone)} ${appt.time}`);
       }
@@ -441,6 +525,9 @@ export class AppointmentsManager {
   // failed automatic send. Marks it reminded on success; surfaces an error on failure.
   async sendReminder(id: string): Promise<AppointmentDocument> {
     const appt = await this.service.findById(id);
+    if (appt.cancelledByClientArchiveAt) {
+      throw new ConflictException(ERRORS.CANNOT_CHANGE_TERMINAL_STATUS);
+    }
     const sent = await this.messaging.sendAppointmentReminder(appt.phone, appt.time);
     if (!sent) {
       this.logger.warn(`[Appointment] manual reminder FAILED appt=${id} phone=${maskPhone(appt.phone)}`);

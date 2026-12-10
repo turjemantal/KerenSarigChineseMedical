@@ -42,6 +42,9 @@ export class Appointment {
 
   @Prop()
   googleCalendarEventId: string;
+
+  @Prop()
+  cancelledByClientArchiveAt?: Date;
 }
 
 export const AppointmentSchema = SchemaFactory.createForClass(Appointment);

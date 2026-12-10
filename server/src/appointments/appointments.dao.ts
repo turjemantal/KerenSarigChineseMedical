@@ -32,7 +32,39 @@ export class AppointmentsDao {
   }
 
   findByPhone(phone: string): Promise<AppointmentDocument[]> {
-    return this.model.find({ phone }).sort({ date: 1, time: 1 }).exec();
+    return this.model.find({ phone }).select('-cancelledByClientArchiveAt').sort({ date: 1, time: 1 }).exec();
+  }
+
+  findUpcomingActiveByPhone(phone: string, date: string, time: string): Promise<AppointmentDocument[]> {
+    return this.model.find({
+      phone,
+      status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+      $or: [{ date: { $gt: date } }, { date, time: { $gt: time } }],
+    }).sort({ date: 1, time: 1, _id: 1 }).exec();
+  }
+
+  cancelForArchive(appointment: AppointmentDocument): Promise<AppointmentDocument | null> {
+    const { _id, phone, date, time, status } = appointment;
+    return this.model.findOneAndUpdate(
+      { _id, phone, date, time, status },
+      { $set: { status: AppointmentStatus.CANCELLED, cancelledByClientArchiveAt: new Date() } },
+      { new: true },
+    ).exec();
+  }
+
+  findArchivedCalendarEvents(phone: string): Promise<AppointmentDocument[]> {
+    return this.model.find({
+      phone,
+      cancelledByClientArchiveAt: { $ne: null },
+      googleCalendarEventId: { $type: 'string', $ne: '' },
+    }).exec();
+  }
+
+  async clearArchivedCalendarEvent(id: string, eventId: string): Promise<void> {
+    await this.model.updateOne(
+      { _id: id, cancelledByClientArchiveAt: { $ne: null }, googleCalendarEventId: eventId },
+      { $unset: { googleCalendarEventId: 1 } },
+    ).exec();
   }
 
   findById(id: string): Promise<AppointmentDocument | null> {
@@ -48,7 +80,9 @@ export class AppointmentsDao {
   }
 
   update(id: string, dto: UpdateAppointmentDto): Promise<AppointmentDocument | null> {
-    return this.model.findByIdAndUpdate(id, dto, { new: true }).exec();
+    const movesOrChangesStatus = dto.date !== undefined || dto.time !== undefined || dto.status !== undefined;
+    const filter = movesOrChangesStatus ? { _id: id, cancelledByClientArchiveAt: null } : { _id: id };
+    return this.model.findOneAndUpdate(filter, dto, { new: true }).exec();
   }
 
   markReminderSent(id: string): Promise<AppointmentDocument | null> {
@@ -69,7 +103,7 @@ export class AppointmentsDao {
     return this.model.findByIdAndUpdate(id, { googleCalendarEventId: eventId }, { new: true }).exec();
   }
 
-  delete(id: string): Promise<AppointmentDocument | null> {
-    return this.model.findByIdAndDelete(id).exec();
+  delete(id: string, archivedAt?: Date): Promise<AppointmentDocument | null> {
+    return this.model.findOneAndDelete({ _id: id, cancelledByClientArchiveAt: archivedAt ?? null }).exec();
   }
 }
