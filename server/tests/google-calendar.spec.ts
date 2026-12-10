@@ -171,4 +171,22 @@ describe('GoogleCalendarService', () => {
       expect(mockEventsDelete).not.toHaveBeenCalled();
     });
   });
+
+  describe('deleteEventSilently', () => {
+    it('explicitly suppresses attendee updates', async () => {
+      mockEventsDelete.mockResolvedValueOnce({});
+      await expect(service.deleteEventSilently('evt-del')).resolves.toBe(true);
+      expect(mockEventsDelete).toHaveBeenCalledWith(
+        { calendarId: CALENDAR_ID, eventId: 'evt-del', sendUpdates: 'none' },
+        expect.objectContaining({ timeout: expect.any(Number) }),
+      );
+    });
+
+    it('accepts an already deleted event as success and reports other failures', async () => {
+      mockEventsDelete.mockRejectedValueOnce(Object.assign(new Error('Gone'), { code: 410 }));
+      mockEventsDelete.mockRejectedValueOnce(new Error('Unavailable'));
+      await expect(service.deleteEventSilently('evt-del')).resolves.toBe(true);
+      await expect(service.deleteEventSilently('evt-del')).resolves.toBe(false);
+    });
+  });
 });

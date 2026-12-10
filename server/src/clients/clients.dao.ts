@@ -22,4 +22,19 @@ export class ClientsDao {
   update(phone: string, name: string): Promise<ClientDocument | null> {
     return this.model.findOneAndUpdate({ phone }, { name }, { new: true }).exec();
   }
+
+  async archive(phone: string, name: string, archivedAt: Date): Promise<void> {
+    await this.model.updateOne(
+      { phone },
+      { $set: { archivedAt }, $setOnInsert: { phone, name } },
+      { upsert: true },
+    ).exec();
+  }
+
+  async reactivate(phone: string, archivedAt: Date): Promise<void> {
+    await this.model.updateOne(
+      { phone, archivedAt },
+      { $unset: { archivedAt: 1 } },
+    ).exec();
+  }
 }

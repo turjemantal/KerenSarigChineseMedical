@@ -25,4 +25,16 @@ export class ClientsManager {
   findOrCreate(phone: string, name?: string): Promise<ClientDocument> {
     return this.service.findOrCreate(phone, name);
   }
+
+  findByPhone(phone: string): Promise<ClientDocument | null> {
+    return this.service.findByPhone(phone);
+  }
+
+  archive(phone: string, name: string, archivedAt: Date): Promise<void> {
+    return this.service.archive(phone, name, archivedAt);
+  }
+
+  reactivate(phone: string, archivedAt: Date): Promise<void> {
+    return this.service.reactivate(phone, archivedAt);
+  }
 }

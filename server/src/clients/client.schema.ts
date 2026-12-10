@@ -13,6 +13,9 @@ export class Client {
 
   @Prop()
   email: string;
+
+  @Prop()
+  archivedAt?: Date;
 }
 
 export const ClientSchema = SchemaFactory.createForClass(Client);

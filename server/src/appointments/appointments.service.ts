@@ -5,6 +5,7 @@ import { Entity, notFoundMessage } from '../common/constants/errors.constants';
 import { AppointmentDocument } from './appointment.schema';
 import { CreateAppointmentDto } from './dto/create-appointment.dto';
 import { UpdateAppointmentDto } from './dto/update-appointment.dto';
+import { ACTIVE_APPOINTMENT_STATUSES } from '../common/enums/appointment-status.enum';
 
 @Injectable()
 export class AppointmentsService {
@@ -28,6 +29,23 @@ export class AppointmentsService {
 
   findByPhone(phone: string): Promise<AppointmentDocument[]> {
     return this.dao.findByPhone(phone);
+  }
+
+  findUpcomingActiveByPhone(phone: string, date: string, time: string): Promise<AppointmentDocument[]> {
+    return this.dao.findUpcomingActiveByPhone(phone, date, time);
+  }
+
+  async cancelForArchive(appointment: AppointmentDocument): Promise<AppointmentDocument | null> {
+    if (!ACTIVE_APPOINTMENT_STATUSES.includes(appointment.status)) return null;
+    return this.dao.cancelForArchive(appointment);
+  }
+
+  findAppointmentsWithPendingCalendarRemoval(phone: string): Promise<AppointmentDocument[]> {
+    return this.dao.findAppointmentsWithPendingCalendarRemoval(phone);
+  }
+
+  clearPendingCalendarRemoval(id: string, eventId: string): Promise<void> {
+    return this.dao.clearPendingCalendarRemoval(id, eventId);
   }
 
   async findById(id: string): Promise<AppointmentDocument> {
@@ -60,9 +78,9 @@ export class AppointmentsService {
     return this.dao.setCalendarEventId(id, eventId);
   }
 
-  async delete(id: string): Promise<void> {
+  async delete(id: string, archivedAt?: Date): Promise<void> {
     if (!isValidObjectId(id)) throw new NotFoundException(notFoundMessage(Entity.Appointment, id));
-    const appt = await this.dao.delete(id);
+    const appt = await this.dao.delete(id, archivedAt);
     if (!appt) throw new NotFoundException(notFoundMessage(Entity.Appointment, id));
   }
 }

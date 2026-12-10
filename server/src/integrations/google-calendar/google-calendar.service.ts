@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { auth, calendar } from '@googleapis/calendar';
 import { AppointmentDocument } from '../../appointments/appointment.schema';
 import { config } from '../../config';
@@ -10,6 +10,8 @@ import {
 } from '../../common/constants/defaults.constants';
 import { APPOINTMENT_DURATION_MINUTES } from '../../common/constants/schedule.constants';
 import { AppointmentStatus } from '../../common/enums/appointment-status.enum';
+
+const SILENT_DELETE_OPTIONS = { timeout: 5_000 };
 
 @Injectable()
 export class GoogleCalendarService {
@@ -101,6 +103,23 @@ export class GoogleCalendarService {
       });
     } catch (e) {
       this.logger.warn(`[Calendar] deleteEvent failed eventId=${eventId}: ${e}`);
+    }
+  }
+
+  async deleteEventSilently(eventId: string): Promise<boolean> {
+    if (!this.isConfigured()) return false;
+    try {
+      await this.getCalendarClient().events.delete({
+        calendarId: config.googleCalendar.calendarId,
+        eventId,
+        sendUpdates: 'none',
+      }, SILENT_DELETE_OPTIONS);
+      return true;
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? Number(error.code) : undefined;
+      if (code === HttpStatus.GONE) return true;
+      this.logger.warn('[Calendar] Silent event removal needs a retry');
+      return false;
     }
   }
 }

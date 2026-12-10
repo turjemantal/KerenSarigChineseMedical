@@ -32,7 +32,62 @@ export class AppointmentsDao {
   }
 
   findByPhone(phone: string): Promise<AppointmentDocument[]> {
-    return this.model.find({ phone }).sort({ date: 1, time: 1 }).exec();
+    return this.model.find({ phone })
+      .select('-cancelledByClientArchiveAt -calendarEventIdsPendingRemoval')
+      .sort({ date: 1, time: 1 }).exec();
+  }
+
+  findUpcomingActiveByPhone(phone: string, date: string, time: string): Promise<AppointmentDocument[]> {
+    return this.model.find({
+      phone,
+      status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+      $or: [{ date: { $gt: date } }, { date, time: { $gt: time } }],
+    }).sort({ date: 1, time: 1, _id: 1 }).exec();
+  }
+
+  cancelForArchive(appointment: AppointmentDocument): Promise<AppointmentDocument | null> {
+    const { _id, phone, date, time, status } = appointment;
+    // Move the current event into the removal list in the same write that cancels the appointment.
+    return this.model.findOneAndUpdate(
+      { _id, phone, date, time, status },
+      [
+        {
+          $set: {
+            status: AppointmentStatus.CANCELLED,
+            cancelledByClientArchiveAt: new Date(),
+            calendarEventIdsPendingRemoval: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: [{ $type: '$googleCalendarEventId' }, 'string'] },
+                    { $ne: ['$googleCalendarEventId', ''] },
+                  ],
+                },
+                ['$googleCalendarEventId'],
+                [],
+              ],
+            },
+          },
+        },
+        { $unset: 'googleCalendarEventId' },
+      ],
+      { new: true },
+    ).exec();
+  }
+
+  findAppointmentsWithPendingCalendarRemoval(phone: string): Promise<AppointmentDocument[]> {
+    return this.model.find({
+      phone,
+      cancelledByClientArchiveAt: { $ne: null },
+      'calendarEventIdsPendingRemoval.0': { $exists: true },
+    }).exec();
+  }
+
+  async clearPendingCalendarRemoval(id: string, eventId: string): Promise<void> {
+    await this.model.updateOne(
+      { _id: id, cancelledByClientArchiveAt: { $ne: null }, calendarEventIdsPendingRemoval: eventId },
+      { $pull: { calendarEventIdsPendingRemoval: eventId } },
+    ).exec();
   }
 
   findById(id: string): Promise<AppointmentDocument | null> {
@@ -48,7 +103,9 @@ export class AppointmentsDao {
   }
 
   update(id: string, dto: UpdateAppointmentDto): Promise<AppointmentDocument | null> {
-    return this.model.findByIdAndUpdate(id, dto, { new: true }).exec();
+    const movesOrChangesStatus = dto.date !== undefined || dto.time !== undefined || dto.status !== undefined;
+    const filter = movesOrChangesStatus ? { _id: id, cancelledByClientArchiveAt: null } : { _id: id };
+    return this.model.findOneAndUpdate(filter, dto, { new: true }).exec();
   }
 
   markReminderSent(id: string): Promise<AppointmentDocument | null> {
@@ -65,11 +122,26 @@ export class AppointmentsDao {
     return result.modifiedCount;
   }
 
-  setCalendarEventId(id: string, eventId: string): Promise<AppointmentDocument | null> {
-    return this.model.findByIdAndUpdate(id, { googleCalendarEventId: eventId }, { new: true }).exec();
+  async setCalendarEventId(id: string, eventId: string): Promise<AppointmentDocument | null> {
+    const saved = await this.model.findOneAndUpdate(
+      { _id: id, cancelledByClientArchiveAt: null },
+      { $set: { googleCalendarEventId: eventId } },
+      { new: true },
+    ).exec();
+    if (saved) return saved;
+
+    return this.model.findOneAndUpdate(
+      { _id: id, cancelledByClientArchiveAt: { $ne: null } },
+      { $addToSet: { calendarEventIdsPendingRemoval: eventId } },
+      { new: true },
+    ).exec();
   }
 
-  delete(id: string): Promise<AppointmentDocument | null> {
-    return this.model.findByIdAndDelete(id).exec();
+  delete(id: string, archivedAt?: Date): Promise<AppointmentDocument | null> {
+    return this.model.findOneAndDelete({
+      _id: id,
+      cancelledByClientArchiveAt: archivedAt ?? null,
+      'calendarEventIdsPendingRemoval.0': { $exists: false },
+    }).exec();
   }
 }

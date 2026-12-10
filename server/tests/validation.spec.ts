@@ -1,12 +1,51 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ExecutionContext } from '@nestjs/common';
+import { defer, lastValueFrom, of } from 'rxjs';
 import { createLeadSchema, updateLeadSchema } from '../src/leads/dto/validations/lead.schemas';
 import { createAppointmentSchema, createAdminAppointmentSchema, updateAppointmentSchema, rescheduleAppointmentSchema } from '../src/appointments/dto/validations/appointment.schemas';
 import { createClientSchema } from '../src/clients/dto/validations/client.schemas';
+import { clientArchivePreviewSchema, clientArchiveSchema } from '../src/appointments/dto/validations/client-archive.schemas';
 import { updateClinicSettingsSchema } from '../src/clinic-settings/dto/validations/clinic-settings.schemas';
 import { requestOtpSchema, verifyOtpSchema, adminLoginSchema, updateNameSchema } from '../src/auth/dto/validations/auth.schemas';
 import { JoiValidationPipe } from '../src/common/pipes/joi-validation.pipe';
+import { LoggingInterceptor } from '../src/common/interceptors/logging.interceptor';
+import { ERRORS } from '../src/common/constants/errors.constants';
 import { AppointmentStatus } from '../src/common/enums/appointment-status.enum';
 import { LeadStatus } from '../src/common/enums/lead-status.enum';
+
+describe('client archive schemas', () => {
+  const phone = '0501234567';
+  const revision = 'a'.repeat(64);
+
+  it('validates the target and requires a revision for archive confirmation', () => {
+    expect(clientArchivePreviewSchema.validate({ phone }).error).toBeUndefined();
+    expect(clientArchiveSchema.validate({ phone, revision }).error).toBeUndefined();
+    expect(clientArchiveSchema.validate({ phone }).error).toBeDefined();
+    expect(clientArchiveSchema.validate({ phone, revision: 'bad' }).error).toBeDefined();
+    expect(clientArchivePreviewSchema.validate({ phone: '0321234567' }).error).toBeDefined();
+  });
+
+  it('keeps an invalid revision out of the validation error and the request log', async () => {
+    const invalidRevision = 'invalid-confirmation-marker';
+    const body = { phone, revision: invalidRevision };
+    const log = { info: jest.fn(), error: jest.fn() };
+    const context = {
+      getType: () => 'http',
+      getClass: () => ({ name: 'AppointmentsController' }),
+      getHandler: () => ({ name: 'archiveClient' }),
+      switchToHttp: () => ({ getRequest: () => ({ body, method: 'POST', log }), getResponse: () => ({}) }),
+    } as unknown as ExecutionContext;
+    const pipe = new JoiValidationPipe(clientArchiveSchema);
+    const request = new LoggingInterceptor().intercept(context, {
+      handle: () => defer(() => of(pipe.transform(body))),
+    });
+
+    await expect(lastValueFrom(request)).rejects.toThrow(ERRORS.CLIENT_ARCHIVE_INVALID_REVISION);
+    expect(log.error).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ body: { phone: '050***4567' } }),
+    }), 'request failed');
+    expect(JSON.stringify(log.error.mock.calls)).not.toContain(invalidRevision);
+  });
+});
 
 // ── Lead schemas ───────────────────────────────────────────────────────────────
 
